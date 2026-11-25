@@ -1,1 +1,4 @@
 node_modules/
+
+# Obsidian 插件发布包（在 GitHub Releases 发布，源码仓库不跟踪）
+markpage-sync-*.zip
