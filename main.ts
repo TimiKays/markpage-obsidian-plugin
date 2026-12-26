@@ -79,6 +79,7 @@ let pendingExport: { scale: number; format: string } | null = null;
 let pendingGetState = false;
 let currentState: Record<string, unknown> = {};
 let lastExportResult: Record<string, unknown> | null = null;
+const pendingRedirects = new Map<string, string>();
 
 // ─── Main Plugin ─────────────────────────────────────────────────────────────
 
@@ -198,6 +199,27 @@ export default class MarkPagePlugin extends Plugin {
 			if (url.pathname === '/health') {
 				res.writeHead(200, { 'Content-Type': 'application/json' });
 				res.end(JSON.stringify({ status: 'ok' }));
+				return;
+			}
+
+			// 用短网址唤起浏览器，再由本页跳转到携带笔记内容的完整地址，
+			// 绕开 Windows 对命令行/网址长度的限制（长笔记直接 openExternal 会静默失败）
+			if (req.method === 'GET' && url.pathname === '/open') {
+				const token = url.searchParams.get('token') || '';
+				const target = pendingRedirects.get(token);
+				pendingRedirects.delete(token);
+				if (!target) {
+					res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+					res.end('Not found');
+					return;
+				}
+				const chunks: string[] = [];
+				for (let i = 0; i < target.length; i += 8000) {
+					chunks.push(JSON.stringify(target.slice(i, i + 8000)).replace(/</g, '\\u003c'));
+				}
+				const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>正在打开 MarkPage…</title></head><body><p>正在打开 MarkPage…</p><script>location.replace([${chunks.join(',')}].join(''));</script></body></html>`;
+				res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+				res.end(html);
 				return;
 			}
 
@@ -471,7 +493,31 @@ export default class MarkPagePlugin extends Plugin {
 		const encoded = encodeURIComponent(JSON.stringify(data));
 		const timestamp = Date.now();
 		const fullUrl = `${MARKPAGE_URL}?from=obsidian&_t=${timestamp}#data=${encoded}`;
-		(window as any).require('electron').shell.openExternal(fullUrl);
+		const token = `${timestamp.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+		pendingRedirects.set(token, fullUrl);
+		if (pendingRedirects.size > 5) {
+			const oldest = pendingRedirects.keys().next().value;
+			if (oldest) pendingRedirects.delete(oldest);
+		}
+
+		// 交给系统浏览器的地址保持短小，长内容由本地服务页面跳转时带上
+		const shortUrl = `http://localhost:${this.settings.serverPort}/open?token=${token}`;
+		try {
+			const result = (window as any).require('electron').shell.openExternal(shortUrl);
+			if (result && typeof result.then === 'function') {
+				result.then((ok: boolean) => {
+					if (ok === false) {
+						new Notice(`${this.t.sendFailed}: 无法打开浏览器，请检查默认浏览器设置`);
+					}
+				}).catch((err: Error) => {
+					new Notice(`${this.t.sendFailed}: ${err.message}`);
+				});
+			}
+		} catch (error: any) {
+			pendingRedirects.delete(token);
+			new Notice(`${this.t.sendFailed}: ${error.message}`);
+			throw error;
+		}
 	}
 }
 

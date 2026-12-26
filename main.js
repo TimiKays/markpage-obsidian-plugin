@@ -100,6 +100,7 @@ var pendingExport = null;
 var pendingGetState = false;
 var currentState = {};
 var lastExportResult = null;
+var pendingRedirects = /* @__PURE__ */ new Map();
 var MarkPagePlugin = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
@@ -211,6 +212,24 @@ var MarkPagePlugin = class extends import_obsidian.Plugin {
       if (url.pathname === "/health") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ status: "ok" }));
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/open") {
+        const token = url.searchParams.get("token") || "";
+        const target = pendingRedirects.get(token);
+        pendingRedirects.delete(token);
+        if (!target) {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Not found");
+          return;
+        }
+        const chunks = [];
+        for (let i = 0; i < target.length; i += 8e3) {
+          chunks.push(JSON.stringify(target.slice(i, i + 8e3)).replace(/</g, "\\u003c"));
+        }
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>\u6B63\u5728\u6253\u5F00 MarkPage\u2026</title></head><body><p>\u6B63\u5728\u6253\u5F00 MarkPage\u2026</p><script>location.replace([${chunks.join(",")}].join(''));<\/script></body></html>`;
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(html);
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/mcp/poll") {
@@ -468,7 +487,30 @@ var MarkPagePlugin = class extends import_obsidian.Plugin {
     const encoded = encodeURIComponent(JSON.stringify(data));
     const timestamp = Date.now();
     const fullUrl = `${MARKPAGE_URL}?from=obsidian&_t=${timestamp}#data=${encoded}`;
-    window.require("electron").shell.openExternal(fullUrl);
+    const token = `${timestamp.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    pendingRedirects.set(token, fullUrl);
+    if (pendingRedirects.size > 5) {
+      const oldest = pendingRedirects.keys().next().value;
+      if (oldest)
+        pendingRedirects.delete(oldest);
+    }
+    const shortUrl = `http://localhost:${this.settings.serverPort}/open?token=${token}`;
+    try {
+      const result = window.require("electron").shell.openExternal(shortUrl);
+      if (result && typeof result.then === "function") {
+        result.then((ok) => {
+          if (ok === false) {
+            new import_obsidian.Notice(`${this.t.sendFailed}: \u65E0\u6CD5\u6253\u5F00\u6D4F\u89C8\u5668\uFF0C\u8BF7\u68C0\u67E5\u9ED8\u8BA4\u6D4F\u89C8\u5668\u8BBE\u7F6E`);
+          }
+        }).catch((err) => {
+          new import_obsidian.Notice(`${this.t.sendFailed}: ${err.message}`);
+        });
+      }
+    } catch (error) {
+      pendingRedirects.delete(token);
+      new import_obsidian.Notice(`${this.t.sendFailed}: ${error.message}`);
+      throw error;
+    }
   }
 };
 var AVAILABLE_THEMES = [
